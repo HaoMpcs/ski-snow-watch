@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ski Snow Watch</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #eef4f7; color: #192d3b; font: 16px system-ui, sans-serif }
+  main { max-width: 1050px; margin: 0 auto; padding: 48px 24px }
+  h1 { margin: 0; font-size: clamp(2.4rem, 6vw, 4rem); letter-spacing: -.055em }
+  header { margin-bottom: 32px }
+  header p, .muted { color: #476474 }
+  .controls { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 20px }
+  button { background: #075c76; color: white; border: 0; border-radius: 9px; padding: 12px 18px; font: inherit; cursor: pointer }
+  button:disabled { opacity: .55; cursor: default }
+  #cards { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,280px),1fr)); gap: 16px }
+  article { background: white; border: 1px solid #d7e4eb; border-radius: 14px; padding: 18px }
+  h2 { margin: 0; font-size: 1.3rem }
+  .depth { font-size: 2.1rem; font-weight: 650; margin: 14px 0 0 }
+  p { margin: 8px 0 }
+  canvas { display: block; width: 100%; height: auto; margin-top: 10px }
+  footer { margin-top: 18px; font-size: .9rem }
+  details { margin-top: 24px; background: white; padding: 18px; border: 1px solid #d7e4eb; border-radius: 14px }
+  summary { cursor: pointer; font-weight: 650 }
+  form { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin: 16px 0 }
+  input { width: 85px; padding: 8px; font: inherit }
+</style>
+<main>
+  <header>
+    <h1>Ski Snow Watch</h1>
+    <p>Compare three fictional ski areas during a simulated Colorado snowstorm.</p>
+  </header>
+  <div class="controls">
+    <button id="start" disabled>Start storm replay</button>
+    <span id="status" role="status">Loading stations…</span>
+  </div>
+  <section id="cards" aria-label="Station comparisons"></section>
+  <footer class="muted">All data is synthetic. Blue line: replay snow depth. Dashed line: historical median. Shading: historical middle 50%. Shared scale: 0–160 cm.</footer>
+  <details>
+    <summary>Batch scale test</summary>
+    <p>Verified local run: 600,000 readings from 1,000 stations across five seasons, producing 120,000 baseline rows in about two minutes.</p>
+    <form id="benchmark">
+      <label for="station">Station (0–999)</label>
+      <input id="station" type="number" min="0" max="999" value="999" required>
+      <button type="submit">Look up baseline</button>
+    </form>
+    <p id="benchmark-result" role="status"></p>
+  </details>
+</main>
+<script>
+const start = document.querySelector('#start')
+const status = document.querySelector('#status')
+const cards = document.querySelector('#cards')
+let stations, timer
+let run = new URLSearchParams(location.search).get('run')
+let deadline = Date.now() + 180000
+
+document.querySelector('#benchmark').onsubmit = async event => {
+  event.preventDefault()
+  const result = document.querySelector('#benchmark-result')
+  result.textContent = 'Reading Cassandra…'
+  try {
+    const station = document.querySelector('#station').valueAsNumber
+    const response = await fetch(`/api/benchmark/${station}`)
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.detail)
+    const day = data.baseline.find(row => row.day === 62)
+    if (!day) throw new Error('This station has no baseline for day 62.')
+    result.textContent = `${data.site} · ${data.baseline.length} daily baselines · Day 62 median: ${day.median.toFixed(1)} cm · Middle 50%: ${day.low.toFixed(1)}–${day.high.toFixed(1)} cm`
+  } catch (error) {
+    result.textContent = error.message
+  }
+}
+
+async function request(url, options) {
+  const response = await fetch(url, options)
+  if (!response.ok) throw new Error(`Request failed (${response.status})`)
+  return response.json()
+}
+
+function chart(canvas, { baseline, readings }) {
+  const c = canvas.getContext('2d')
+  const x = hour => 30 + hour / 47 * 240
+  const y = depth => 128 - depth / 160 * 116
+  c.clearRect(0, 0, canvas.width, canvas.height)
+  c.font = '11px system-ui'
+  c.fillStyle = '#476474'
+  for (const depth of [0, 80, 160]) {
+    c.fillText(depth, 0, y(depth) + 4)
+    c.fillStyle = '#e0e9ee'
+    c.fillRect(x(0), y(depth), 240, 1)
+    c.fillStyle = '#476474'
+  }
+  baseline.sort((a, b) => a.day - b.day).forEach((day, index) => {
+    const left = x(index * 23.5)
+    c.fillStyle = '#dceef2'
+    c.fillRect(left, y(day.high), 120, y(day.low) - y(day.high))
+    c.strokeStyle = '#62838d'
+    c.setLineDash([4, 3])
+    c.beginPath()
+    c.moveTo(left, y(day.median))
+    c.lineTo(left + 120, y(day.median))
+    c.stroke()
+  })
+  c.setLineDash([])
+  c.strokeStyle = '#075c76'
+  c.lineWidth = 2
+  c.beginPath()
+  readings.forEach((row, index) => {
+    if (index) c.lineTo(x(row.hour), y(row.depth))
+    else c.moveTo(x(row.hour), y(row.depth))
+  })
+  c.stroke()
+  c.fillStyle = '#476474'
+  c.fillText('Hour 0', x(0), 146)
+  c.fillText('Hour 47', x(47) - 40, 146)
+}
+
+async function refresh() {
+  const results = await Promise.all(stations.map(site =>
+    request(`/api/snow/${site.id}${run ? '?run=' + run : ''}`)))
+  results.forEach((data, index) => {
+    const card = cards.children[index]
+    const last = data.readings.at(-1)
+    card.querySelector('.depth').textContent = last ? `${last.depth.toFixed(1)} cm` : '—'
+    card.querySelector('.change').textContent = data.change === null ? '24-hour change: —' :
+      `24-hour change: ${data.change > 0 ? '+' : ''}${data.change.toFixed(1)} cm`
+    chart(card.querySelector('canvas'), data)
+  })
+  if (!run) {
+    const ready = results.every(data => data.baseline.length === 2)
+    status.textContent = ready ? 'Ready · 48 simulated hours' : 'Waiting for the batch job…'
+    start.disabled = !ready
+    if (!ready) timer = setTimeout(poll, 2500)
+    return
+  }
+  const seen = Math.min(...results.map(data => data.readings.length))
+  status.textContent = `Replay · ${seen}/48 hours received per station`
+  if (seen === 48) {
+    status.textContent = 'Replay complete · 48 hours per station'
+    start.disabled = false
+  } else if (Date.now() > deadline) {
+    status.textContent = 'Replay stalled. Check the Kafka and Spark stream logs.'
+    start.disabled = false
+  } else timer = setTimeout(poll, 1800)
+}
+
+async function poll() {
+  try { await refresh() }
+  catch (error) {
+    status.textContent = error.message
+    if (!run || Date.now() < deadline) timer = setTimeout(poll, 2500)
+    else start.disabled = false
+  }
+}
+
+start.onclick = async () => {
+  clearTimeout(timer)
+  start.disabled = true
+  status.textContent = 'Starting replay…'
+  try {
+    ;({ run } = await request('/api/replay', { method: 'POST' }))
+    history.replaceState(null, '', '?run=' + encodeURIComponent(run))
+    deadline = Date.now() + 180000
+    await poll()
+  } catch (error) {
+    status.textContent = error.message
+    start.disabled = false
+  }
+}
+
+request('/api/sites').then(data => {
+  stations = data
+  stations.forEach(site => {
+    const card = document.createElement('article')
+    card.innerHTML = '<h2></h2><p class="muted"></p><p class="depth"></p><p class="change"></p><canvas width="280" height="154" role="img" aria-label="Snow depth over 48 hours"></canvas>'
+    card.querySelector('h2').textContent = site.name
+    card.querySelector('.muted').textContent = `${site.elevation.toLocaleString()} m elevation`
+    cards.append(card)
+  })
+  return poll()
+}).catch(error => { status.textContent = error.message })
+</script>
+</html>

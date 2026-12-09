@@ -1,0 +1,15 @@
+FROM --platform=linux/amd64 apache/hadoop:3.4.1 AS upstream
+FROM python:3.11-slim-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends openjdk-17-jre-headless && rm -rf /var/lib/apt/lists/*
+RUN ln -s "$(dirname "$(dirname "$(readlink -f "$(command -v java)")")")" /opt/java
+COPY --from=upstream /opt/hadoop/bin /opt/hadoop/bin
+COPY --from=upstream /opt/hadoop/libexec /opt/hadoop/libexec
+COPY --from=upstream /opt/hadoop/etc/hadoop /opt/hadoop/etc/hadoop
+COPY --from=upstream /opt/hadoop/share/hadoop/common /opt/hadoop/share/hadoop/common
+COPY --from=upstream /opt/hadoop/share/hadoop/hdfs /opt/hadoop/share/hadoop/hdfs
+COPY --from=upstream /opt/hadoop/share/hadoop/yarn /opt/hadoop/share/hadoop/yarn
+COPY --from=upstream /opt/hadoop/share/hadoop/mapreduce /opt/hadoop/share/hadoop/mapreduce
+ENV JAVA_HOME=/opt/java
+ENV HADOOP_HOME=/opt/hadoop
+ENV PATH=/opt/hadoop/bin:$PATH
+COPY core-site.xml hdfs-site.xml /opt/hadoop/etc/hadoop/
